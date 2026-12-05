@@ -900,8 +900,8 @@ async function fbGetRequests(uid){
 async function fbPushMessage(a,b,msg){
   if(!fbReady)return;
   const k=dmKey(a,b);
-  await fbDb.collection("chats").doc(k).collection("messages").add({...msg, chatId:k});
   await fbDb.collection("chats").doc(k).set({users:[a,b].sort(), lastTs: msg.time||msg.ts||Date.now(), lastFrom: msg.from||a, lastText: previewOf(msg)}, {merge:true});
+  await fbDb.collection("chats").doc(k).collection("messages").add({...msg, chatId:k});
 }
 function fbListenMessages(a,b, onData, limit){
   if(!fbReady)return ()=>{};
@@ -987,11 +987,21 @@ function cloudGroupDelete(gid){
 }
 function addRequest(from,to){const a=getReqMap();if(!a[to])a[to]=[];if(!a[to].includes(from))a[to].push(from);save(STORAGE.requests,a);cloudList("requests",to,"add",from)}
 function removeRequest(from,to){const a=getReqMap();a[to]=(a[to]||[]).filter(x=>x!==from);save(STORAGE.requests,a);cloudList("requests",to,"remove",from)}
+/* a = la personne connectée qui accepte, b = celle qui avait demandé. Écriture atomique : les règles Firestore vérifient la demande en attente. */
+function cloudBecomeFriends(a,b){
+  if(!fbReady||!fbAuth||!fbAuth.currentUser) return;
+  const FV=firebase.firestore.FieldValue,ts=Date.now(),bt=fbDb.batch();
+  bt.set(fbDb.collection("friends").doc(a),{list:FV.arrayUnion(b),updatedAt:ts},{merge:true});
+  bt.set(fbDb.collection("friends").doc(b),{list:FV.arrayUnion(a),updatedAt:ts},{merge:true});
+  bt.set(fbDb.collection("requests").doc(a),{list:FV.arrayRemove(b),updatedAt:ts},{merge:true});
+  bt.set(fbDb.collection("requests").doc(b),{list:FV.arrayRemove(a),updatedAt:ts},{merge:true});
+  bt.commit().catch(e=>{console.warn("friends",e);showToast("Erreur Firebase : "+fbErrMsg(e))});
+}
 function becomeFriends(a,b){
   const mine=getFriends(a);if(!mine.includes(b)){mine.push(b);setFriends(a,mine)}
   const theirs=getFriends(b);if(!theirs.includes(a)){theirs.push(a);setFriends(b,theirs)}
-  cloudList("friends",a,"add",b);cloudList("friends",b,"add",a);
-  removeRequest(a,b);removeRequest(b,a);
+  const rm=getReqMap();rm[a]=(rm[a]||[]).filter(x=>x!==b);rm[b]=(rm[b]||[]).filter(x=>x!==a);save(STORAGE.requests,rm);
+  cloudBecomeFriends(a,b);
 }
 function outgoingFor(uid){const a=getReqMap();return Object.keys(a).filter(to=>(a[to]||[]).includes(uid))}
 function getOutSeen(uid){const a=load(STORAGE.outSeen,{});return Object.prototype.hasOwnProperty.call(a,uid)?a[uid]:null}
@@ -2831,14 +2841,7 @@ async function submitAddSearch(){
     users=getUsers();
   }
   if(!users[fid]){err.textContent="Introuvable.";return}
-  if(fbReady){
-    try{
-      const rq=await fbGetRequests(fid);
-      const rm=getReqMap();rm[fid]=rq||[];save(STORAGE.requests,rm);
-    }catch(e){console.warn(e);err.textContent=fbErrMsg(e);return}
-  }
   if(incomingFor(currentUser.id).includes(fid)){openReqDialog("accept",fid);return}
-  if((getReqMap()[fid]||[]).includes(currentUser.id)){err.textContent="Demande déjà envoyée.";return}
   openReqDialog("send",fid);
 }
 function selectedMembers(){
